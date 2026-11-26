@@ -41,6 +41,24 @@ endpoints, and no access to GitHub. The job token stops working when the job
 ends, which is after the install; it stays in the SSM command's history, but
 expired.
 
+## Staging: oie-staging.htrak.com
+
+`deploy-ec2-staging` deploys the same bundle to a second instance on every
+`main` pipeline, automatically. It needs everything below, with its own
+instance, `EC2_SSM_PATH` (e.g. `/oie/staging/ec2`) and variables scoped to the
+GitLab environment `staging/ec2`, and DNS for `oie-staging.htrak.com`.
+
+## Plugins from GitLab (link-trak connector)
+
+GitLab is not public, so plugins published to its package registry (listed in
+`OIE_GITLAB_PLUGIN_URLS` in `.gitlab-ci.yml`) are downloaded by `package.sh`
+with the deploy job's `CI_JOB_TOKEN` and baked into the bundle like the
+built-in plugins; the instance never fetches them itself. For that to work the
+publishing project must allow this one: in **integrations/link-trak → Settings →
+CI/CD → Job token permissions**, add `matt/oie`. Unpinned entries are checked
+against the `.sha256` file link-trak publishes beside each zip; to release a new
+connector version, bump the version in the URL.
+
 ## What you need
 
 - **The instance**: Amazon Linux 2023, t3.medium or larger, with a `Name` tag.

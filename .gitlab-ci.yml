@@ -17,12 +17,18 @@ variables:
   DOCKER_HOST: tcp://docker:2375
   DOCKER_TLS_CERTDIR: ""
   DOCKER_DRIVER: overlay2
-  # Only the EC2 deploy runs for now: fetch-shared-outputs and
-  # deploy-ec2-production-oie1. Every other job -- validate, the image build,
+  # Only the EC2 deploys run for now: fetch-shared-outputs,
+  # deploy-ec2-staging and deploy-ec2-production-oie1. Every other job -- validate, the image build,
   # ECR, the ECS staging and production deploys, local Kubernetes -- is kept
   # but switched off by the rule below. Set ECS_PIPELINE to "true" (here, as a
   # project variable, or when running a pipeline) to bring them all back.
   ECS_PIPELINE: "false"
+  # Plugins built by other projects on this GitLab, which is not public, so
+  # package.sh downloads them with the job's CI_JOB_TOKEN (each project must
+  # list this one under Settings > CI/CD > Job token permissions). Same format
+  # as OIE_BUILTIN_PLUGIN_URLS; an entry without sha256: is checked against the
+  # <url>.sha256 file published beside it.
+  OIE_GITLAB_PLUGIN_URLS: "${CI_API_V4_URL}/projects/integrations%2Flink-trak/packages/generic/oie-linktrak/0.1.0/linktrak-0.1.0.zip"
 
 # Put first in a job's rules: switches the job off unless ECS_PIPELINE is "true".
 .ecs-pipeline-off: &ecs_pipeline_off
@@ -383,18 +389,32 @@ deploy-aws-production-oie1:
 # production/oie1: EC2_INSTANCE_NAME (the instance's Name tag) and
 # EC2_SSM_PATH. The same OIDC_* variables as the ECS deploy pin SSO here too,
 # with EC2_HOSTNAME's web administrator URL. See deploy/ec2/README.md.
-deploy-ec2-production-oie1:
+.deploy-ec2:
   extends: .aws-oidc
-  stage: production
   image: alpine:3.22
   tags: [docker]
-  variables: {EC2_HOSTNAME: oie1.htrak.com}
   needs:
     - job: fetch-shared-outputs
       artifacts: true
   script:
     - apk add --no-cache bash curl
     - bash deploy/ec2/deploy.sh
+
+# oie-staging.htrak.com: an EC2 instance like oie1, deployed automatically from
+# main. Its variables (EC2_INSTANCE_NAME, EC2_SSM_PATH, the installer's
+# settings, TLS_CERT_PEM/TLS_KEY_PEM) are scoped to the environment staging/ec2.
+deploy-ec2-staging:
+  extends: .deploy-ec2
+  stage: staging
+  variables: {EC2_HOSTNAME: oie-staging.htrak.com}
+  environment: {name: staging/ec2, url: "https://oie-staging.htrak.com"}
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+
+deploy-ec2-production-oie1:
+  extends: .deploy-ec2
+  stage: production
+  variables: {EC2_HOSTNAME: oie1.htrak.com}
   environment: {name: production/oie1}
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'

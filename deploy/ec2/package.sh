@@ -92,6 +92,38 @@ fetch_list() {
 fetch_list "$OIE_EXTENSION_URLS" "$bundle/payload/extensions"
 extensions=$idx
 fetch_list "$OIE_BUILTIN_PLUGIN_URLS" "$bundle/payload/plugins"
+builtin=$idx
+
+# Plugins from this GitLab's package registry (OIE_GITLAB_PLUGIN_URLS, e.g. the
+# link-trak connector). GitLab is not public, so they are fetched with the job
+# token; the project publishing one must allow this project's job token. An
+# entry without a pinned sha256 is checked against <url>.sha256, which the
+# publishing pipeline uploads beside the zip.
+if [[ -n "${OIE_GITLAB_PLUGIN_URLS:-}" ]]; then
+    : "${CI_JOB_TOKEN:?OIE_GITLAB_PLUGIN_URLS needs CI_JOB_TOKEN -- run from a GitLab job}"
+    IFS=',' read -ra gitlab_entries <<<"$OIE_GITLAB_PLUGIN_URLS"
+    for entry in "${gitlab_entries[@]}"; do
+        [[ -n "$entry" ]] || continue
+        builtin=$((builtin + 1))
+        expected=""
+        if [[ "$entry" == sha256:* ]]; then
+            expected="${entry#sha256:}"; expected="${expected%%@*}"
+            entry="${entry#sha256:${expected}@}"
+        else
+            expected="$(curl --fail --silent --show-error --location --retry 3 \
+                --header "JOB-TOKEN: ${CI_JOB_TOKEN}" "${entry}.sha256" | cut -d' ' -f1)" \
+                || die "could not read ${entry}.sha256 -- is this project on the publisher's job token allowlist?"
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || die "${entry}.sha256 is not a sha256"
+        fi
+        dest="$bundle/payload/plugins/$(printf '%02d' "$builtin")-${entry##*/}"
+        log "fetching $entry (GitLab)"
+        curl --fail --silent --show-error --location --retry 3 \
+            --header "JOB-TOKEN: ${CI_JOB_TOKEN}" -o "$dest" "$entry" \
+            || die "could not download $entry -- is this project on the publisher's job token allowlist?"
+        echo "${expected}  ${dest}" | sha256sum -c - >/dev/null || die "checksum mismatch for $entry"
+    done
+    idx=$builtin
+fi
 
 # Checked again on the instance, so a bundle damaged on the way is refused.
 (cd "$bundle/payload" && find . -type f ! -name SHA256SUMS | sort | xargs sha256sum > SHA256SUMS)
