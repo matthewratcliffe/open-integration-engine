@@ -55,7 +55,7 @@ GitLab is not public, so plugins published to its package registry (listed in
 with the deploy job's `CI_JOB_TOKEN` and baked into the bundle like the
 built-in plugins; the instance never fetches them itself. For that to work the
 publishing project must allow this one: in **integrations/link-trak → Settings →
-CI/CD → Job token permissions**, add `matt/oie`. Unpinned entries are checked
+CI/CD → Job token permissions**, add `infra/oie`. Unpinned entries are checked
 against the `.sha256` file link-trak publishes beside each zip; to release a new
 connector version, bump the version in the URL.
 
