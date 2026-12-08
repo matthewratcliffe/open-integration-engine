@@ -25,6 +25,11 @@ minute; `integration` builds the engine image and runs last.
 | **lint-static** | `xmllint`, `yamllint`, `docker compose config` | Channel XML well-formedness, missing/duplicate channel ids, YAML validity, compose parses |
 | **integration** | Build engine image (fetches and bakes in the 14 first-party plugins via `OIE_BUILTIN_PLUGIN_URLS`), stand up Postgres + engine, push fixture + real config | The whole stack: a channel the engine cannot deserialise is stored as an `InvalidChannel` while the API still reports success — this tier reads each channel back and asserts it did not become a stub and reached a deployed state |
 
+The edge additions (`edge/`) have their own tests in `test/edge`: `node --test` for the libraries and the
+generated channel templates, and `test/edge/rhino/run.sh` (needs a JDK and an engine directory in `OIE_HOME`) which
+runs the scripts embedded in those templates under Rhino against a local HTTP server and real key stores. See
+`docs/edge-additions.md` for what they do and do not prove.
+
 ## Running locally
 
 Everything except `integration` needs only Node 20, a JDK 17+, `bats` and

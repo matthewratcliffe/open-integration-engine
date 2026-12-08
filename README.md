@@ -43,6 +43,8 @@ tag), and `bash`, `curl` and `xmllint` wherever you run the scripts.
 | `scripts/oie-cluster-keystore.sh` | extract the keystore every node in a cluster shares |
 | `docker/Dockerfile` (`OIE_BUILTIN_PLUGIN_URLS`) | this stack's 14 first-party plugins, each its own GitHub repo, fetched and baked into the image at build time |
 | `extensions/` | drop licensed extension zips here (e.g. Zen) |
+| `docs/edge-additions.md` | link-trak edge additions: SOAP decision, HL7 batch and PDF, NHSSC multipart upload, FTPS, certificate-expiry check |
+| `edge/` | the JS libraries (`edge/js`), generator and **unvalidated** channel templates (`edge/channels`) behind that doc |
 | `docs/web-ui.md` | enabling the browser-based web administrator |
 | `docs/mtls.md` | setting up mutual TLS, three ways |
 | `docs/sso.md` | single sign-on with Microsoft Entra ID, configured in the console |

@@ -34,7 +34,8 @@ jobs:
         run: |
           set -euo pipefail
           # Every *.test.mjs lives in a plugin (or overlay) test/ directory.
-          mapfile -t dirs < <(find plugins extensions -name '*.test.mjs' -exec dirname {} \; | sort -u)
+          # test/edge covers the edge additions in edge/ (see docs/edge-additions.md).
+          mapfile -t dirs < <(find plugins extensions test/edge -name '*.test.mjs' -exec dirname {} \; 2>/dev/null | sort -u)
           if [ "${#dirs[@]}" -eq 0 ]; then
             echo "no JS test directories found"; exit 1
           fi
@@ -44,6 +45,12 @@ jobs:
             ( cd "$d" && node --test ) || rc=1
           done
           exit $rc
+      - name: Edge channel templates are in sync with their generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          node edge/tools/build-channels.mjs
+          git diff --exit-code -- edge/channels
 
   java-unit:
     name: Java unit (pure plugin logic)
