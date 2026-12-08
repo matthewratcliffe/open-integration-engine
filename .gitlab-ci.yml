@@ -408,12 +408,20 @@ deploy-ec2-staging:
   stage: staging
   variables: {EC2_HOSTNAME: oie-staging.htrak.com}
   environment: {name: staging/ec2, url: "https://oie-staging.htrak.com"}
+  allow_failure: false
   rules:
     - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
 
+# Production is only offered once the same commit has deployed to staging:
+# the install proves the engine starts and the admin account signs in, so a
+# bundle that cannot run never reaches oie1. Staging failing blocks this job.
 deploy-ec2-production-oie1:
   extends: .deploy-ec2
   stage: production
+  needs:
+    - job: deploy-ec2-staging
+    - job: fetch-shared-outputs
+      artifacts: true
   variables: {EC2_HOSTNAME: oie1.htrak.com}
   environment: {name: production/oie1}
   rules:

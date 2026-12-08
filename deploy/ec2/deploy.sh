@@ -39,6 +39,18 @@ die() { log "ERROR: $*"; exit 1; }
 : "${AWS_REGION:?set AWS_REGION}"
 commit="${CI_COMMIT_SHA:-$(git -C "$ROOT" rev-parse HEAD)}"
 
+# Staging and production are separate engines: refuse to run one environment's
+# job against the other's instance or parameters, which a copied variable could
+# otherwise do silently (staging overwriting production's settings in SSM).
+case "${CI_ENVIRONMENT_NAME:-}" in
+    staging*)
+        [[ "$EC2_SSM_PATH" != *production* && "$EC2_INSTANCE_NAME" != *prod* ]] \
+            || die "environment ${CI_ENVIRONMENT_NAME} points at production (EC2_SSM_PATH=${EC2_SSM_PATH}, EC2_INSTANCE_NAME=${EC2_INSTANCE_NAME}) -- scope its own variables to the staging environment" ;;
+    production*)
+        [[ "$EC2_SSM_PATH" != *staging* && "$EC2_INSTANCE_NAME" != *staging* ]] \
+            || die "environment ${CI_ENVIRONMENT_NAME} points at staging (EC2_SSM_PATH=${EC2_SSM_PATH}, EC2_INSTANCE_NAME=${EC2_INSTANCE_NAME})" ;;
+esac
+
 ########################################################################
 # Which instance
 ########################################################################

@@ -44,9 +44,32 @@ expired.
 ## Staging: oie-staging.htrak.com
 
 `deploy-ec2-staging` deploys the same bundle to a second instance on every
-`main` pipeline, automatically. It needs everything below, with its own
-instance, `EC2_SSM_PATH` (e.g. `/oie/staging/ec2`) and variables scoped to the
-GitLab environment `staging/ec2`, and DNS for `oie-staging.htrak.com`.
+`main` pipeline, automatically, and `deploy-ec2-production-oie1` `needs` it:
+production is offered only after the same commit has installed on staging, and
+a staging failure stops the pipeline there. Staging is a separate engine, not a
+mode of production. It needs everything below, with its own instance,
+`EC2_SSM_PATH` (e.g. `/oie/staging/ec2`) and variables scoped to the GitLab
+environment `staging/ec2`, and DNS for `oie-staging.htrak.com`.
+
+Set these for `staging/ec2`, none shared with `production/oie1`:
+
+| Variable | Staging value |
+| --- | --- |
+| `EC2_INSTANCE_NAME` | the staging instance's `Name` tag, e.g. `oie-staging`. Also the default database login on RDS, so it must differ from production's |
+| `EC2_SSM_PATH` | `/oie/staging/ec2`. The instance role needs `ssm:GetParametersByPath` on it, and the CI deploy role `ssm:PutParameter` |
+| `POSTGRES_DB` | its own database on RDS, e.g. `mirthdb_staging`. Two engines must not share one, and the default (`mirthdb`) is production's |
+| `DATABASE_PASSWORD`, `OIE_ADMIN_PASSWORD`, `KEYSTORE_PASSWORD`, `KEYSTORE_BASE64` | their own values. A keystore password cannot change after first boot, and a shared keystore would let staging decrypt production's channel secrets |
+| `OIDC_*` | optional; register `https://oie-staging.htrak.com/oie-webadmin/oidc/callback` at the provider |
+
+`deploy.sh` refuses to run when a staging environment's `EC2_SSM_PATH` or
+instance name looks like production's (or the reverse), so a variable copied
+between environments fails the job before anything is written to SSM.
+
+Until the staging instance and its variables exist, the staging job fails and so
+holds back production on every `main` pipeline; set them up before merging.
+Channels follow the same order: push configuration to staging
+(`./scripts/oie-config-push.sh` with `OIE_URL=https://oie-staging.htrak.com/api`),
+check it, then to production.
 
 ## Plugins from GitLab (link-trak connector)
 
