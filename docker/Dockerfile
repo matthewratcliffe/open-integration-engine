@@ -53,7 +53,9 @@ sha256:bd0802f87c57a9dd1dc75677607115360935e5267316b79c38dd022396722a03@https://
 sha256:39bcbf226344e1397ce9285df048aee65c6630f2a0ba13457b7caa73a6f657b1@https://github.com/matthewratcliffe/oie-cluster/releases/download/v0.1.1/cluster-0.1.1.zip,\
 sha256:00564877079f078ed1da1ba8821811d14c48301320b2fc98d183fea93e0bde62@https://github.com/matthewratcliffe/oie-backup/releases/download/v0.1.1/backup-0.1.1.zip,\
 sha256:9e281c2b1d1140379fa21dd0d83e2224349d38897d5200e6aa3b2c214bc6f1ec@https://github.com/matthewratcliffe/oie-whoami/releases/download/v0.1.0/whoami-0.1.0.zip,\
-sha256:fee2c5d6fd94e943bb350f59d9faba246d4d2e0a97eb9d45045f6b84ed4cd22e@https://github.com/matthewratcliffe/oie-cert-generator/releases/download/v0.3.1/certgen-0.3.1.zip"
+sha256:fee2c5d6fd94e943bb350f59d9faba246d4d2e0a97eb9d45045f6b84ed4cd22e@https://github.com/matthewratcliffe/oie-cert-generator/releases/download/v0.3.1/certgen-0.3.1.zip,\
+sha256:d0cdd858f768198c8ebb04e015462135086c01d11aaa49a26dd24466259fc271@https://github.com/matthewratcliffe/oie-pull-serve/releases/download/v0.1.0/pullserve-0.1.0.zip,\
+sha256:651682b6dba5b41f5a77a5e2464c1255b62e53bf77210d0af23b1973f0e72418@https://github.com/matthewratcliffe/oie-ftps-connector/releases/download/v0.1.0/ftps-0.1.0.zip"
 
 # Trim the Administrator client jars (~82MB, only needed if operators launch the
 # Administrator GUI from this server) and the mccommand CLI (~32MB, superseded
