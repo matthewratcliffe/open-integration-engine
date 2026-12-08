@@ -135,7 +135,7 @@ public class RhinoChannelScripts {
         Path tmp = Files.createTempDirectory("rhino-check");
         Path good = tmp.resolve("good.p12");
         Path old = tmp.resolve("old.p12");
-        keystore(good, "sjog", "CN=SJGHC hTrak Service", null);
+        keystore(good, "svc", "CN=Example Service", null);
         keystore(old, "stale", "CN=Expired Peer", "2020/01/01 00:00:00");
         String certScript = scriptOf(new File(dir, "htrak-cert-expiry-check.xml"), null);
 
@@ -143,7 +143,7 @@ public class RhinoChannelScripts {
         config.put("CERT_EXPIRY_SOURCES", "PKCS12|" + good + "|changeit");
         Logger log = new Logger();
         run(certScript, scope(config, new Maps(), new Maps(), "", log), new String[] {""});
-        check(log.lines.stream().anyMatch(l -> l.contains("sjog") && l.contains("[ok]")), "a valid certificate is logged ok and raises nothing");
+        check(log.lines.stream().anyMatch(l -> l.contains("svc") && l.contains("[ok]")), "a valid certificate is logged ok and raises nothing");
 
         config.put("CERT_EXPIRY_SOURCES", "PKCS12|" + good + "|changeit;PKCS12|" + old + "|changeit");
         String thrown = null;
@@ -152,7 +152,7 @@ public class RhinoChannelScripts {
         } catch (Exception e) {
             thrown = e.getMessage();
         }
-        check(thrown != null && thrown.contains("stale") && thrown.contains("[expired]") && !thrown.contains("sjog"),
+        check(thrown != null && thrown.contains("stale") && thrown.contains("[expired]") && !thrown.contains("svc"),
                 "an expired certificate raises an error naming only that certificate: " + thrown);
 
         // ---- HL7 batch ----

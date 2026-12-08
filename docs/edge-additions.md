@@ -8,7 +8,7 @@ installed for the channel templates below.
 
 | | What | Where |
 | --- | --- | --- |
-| A | SOAP + WS-Security X.509 (`au/sjog/pas-extract`) | decision below; `edge/js/soap-pas.js`, `htrak-cert-expiry-check` |
+| A | Certificate-expiry check (generic) | `htrak-cert-expiry-check` |
 | B | HL7 batch wrap and PDF (`de/klinikum-traunstein`, four AU ORU batch feeds) | `edge/js/hl7-batch.js`, `htrak-hl7-batch-file-writer`, `htrak-pdf-render`, `htrak-pdf-spool-to-smb` |
 | C | Multipart file POST with status routing (`uk/nhssc/send-xml`) | `edge/js/nhssc-upload.js`, `htrak-nhssc-upload` |
 | D | FTPS (`nz/nz-oracle/*`, `uk/virtual-stock/virtualstock-monitor`, `de/cgm-amor/sftp-client`) | new extension, repo `oie-ftps-connector` |
@@ -35,49 +35,6 @@ Two things found while testing that apply to any channel script written here:
   reflectively (`htrak-cert-expiry-check`) or use a library outside the JDK modules. This is why the NHSSC upload
   uses Apache HttpClient from `server-lib/commons` and not `java.net.http`.
 - Fields in channel XML are not defaulted by XStream; every property of a connector must be present.
-
-## A. SOAP client with WS-Security and X.509 (au/sjog/pas-extract)
-
-**Decision: neither core OIE nor a code template is sufficient; a plugin is warranted, and it is not
-implemented here.** Evidence:
-
-- The **Web Service Sender** in 4.6.0 is a JAX-WS `Dispatch` client (WSDL, SOAP action, MTOM, attachments,
-  basic auth). The only handler it registers is `LoggingSOAPHandler`; there is no WS-Security, no signing, no
-  handler chain, and its libraries are `wsdl4j` plus the JAX-WS runtime. It cannot sign or encrypt messages.
-- The service's own policy (`SJoG-PASExtract/PASExtract1.wsdl`) is not a simple "sign the body with a certificate".
-  It is a WS-SecurityPolicy **SymmetricBinding with a SecureConversationToken**, `Basic256`, `RequireDerivedKeys`,
-  `EncryptSignature`, `Strict` layout, Trust10 with client and server entropy and a bootstrap policy. WCF
-  `wsHttpBinding` with `<message clientCredentialType="Certificate"/>` and no other settings gives exactly that
-  (`establishSecurityContext` and `negotiateServiceCredential` both default true). A conversation is a WS-Trust
-  RST/RSTR exchange, a security context token, derived keys and an encrypted signature.
-- A JS destination can do XML-DSig with the JDK, but that is the small part. It cannot do the secure-conversation
-  handshake, key derivation or signature encryption, and none of it could be validated here without the service.
-  Reimplementing it in a script would be a security protocol written untested.
-
-What is needed is an extension built on a stack that implements WS-SecureConversation (Apache CXF with WSS4J is
-the realistic one), about 15 to 25 MB of bundled jars, configured with a key store alias for the client
-certificate and the service certificate (via the existing key-store/TLS tooling). Two things must be settled with
-the webPAS owners before building it, and both change the size of the job:
-
-1. Whether the service can expose a binding without secure conversation (`establishSecurityContext=false`,
-   `negotiateServiceCredential=false`, i.e. a plain asymmetric binding), or transport mutual TLS. Either turns this
-   into an ordinary signed SOAP call that the `soap-pas` helper and a much smaller sender can serve.
-2. Whether the job should be revived at all: its scheduled task is disabled (see the page's status).
-
-What is delivered for A, because every route needs it:
-
-- `edge/js/soap-pas.js`: batches of 200 (a bad size reverts to 200 like the legacy `limit`), the 1 024 000 byte receive
-  cap check, and the `GetPasData` request body and response parser written from the WSDL (`request` =
-  `ArrayOfHTRAKRequest` of `Division`, `URN`, `VisitNumber`; response `ClaimType`, `HealthFund`, `URNO`,
-  `VisitNumber`).
-- **Certificate-expiry alert**, `htrak-cert-expiry-check`: a daily JavaScript Reader that reads the certificates
-  listed in `CERT_EXPIRY_SOURCES` (`TYPE|path|password;...`, `PKCS12`, `JKS` or `PEM`), logs one line each, and **throws** a
-  single error naming those expiring within `CERT_EXPIRY_WARN_DAYS` (default 30; critical under
-  `CERT_EXPIRY_CRITICAL_DAYS`, default 7) or already expired. The throw is the alert: the default *Connector errors
-  (all channels)* alert (`scripts/default-alert`) fires on source connector errors and copies the text to the Alert
-  inbox channel, so no new alert mechanism is added. Certificate material is whatever `oie-tls-import.sh` /
-  the key-store plugin provisions; point the sources at the PKCS12 exports or the PEMs (for example
-  `config/tls/trusted/*.pem`). Revocation is not checked, as in the legacy client.
 
 ## B. HL7 batch wrapping and PDF generation
 

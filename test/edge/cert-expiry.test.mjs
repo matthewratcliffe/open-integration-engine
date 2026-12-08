@@ -23,13 +23,13 @@ test('thresholds are configurable', () => {
 
 test('check lists every certificate but only the failing ones are problems', () => {
     const r = C.check([
-        { alias: 'sjog', subject: 'CN=SJGHC hTrak Service', notAfter: NOW + 5 * DAY },
+        { alias: 'svc', subject: 'CN=Example Service', notAfter: NOW + 5 * DAY },
         { alias: 'peer', subject: 'CN=Peer', notAfter: NOW + 400 * DAY },
         { alias: 'old', subject: 'CN=Old', notAfter: NOW - 3 * DAY }
     ], NOW);
     assert.equal(r.lines.length, 3);
     assert.equal(r.problems.length, 2);
-    assert.match(r.message, /sjog \(CN=SJGHC hTrak Service\) expires in 5 day\(s\) \[critical\]/);
+    assert.match(r.message, /svc \(CN=Example Service\) expires in 5 day\(s\) \[critical\]/);
     assert.match(r.message, /old \(CN=Old\) expired 3 day\(s\) ago \[expired\]/);
     assert.ok(!r.message.includes('peer'));
 });
