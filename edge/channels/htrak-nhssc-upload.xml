@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel version="4.6.0"><id>6b1f6c0e-2f43-4a6c-9d57-1a9a2c3e4b04</id><nextMetaDataId>3</nextMetaDataId><name>htrak-nhssc-upload</name><description>UNVALIDATED TEMPLATE (not pushed to a live engine; see docs/edge-additions.md). Receives a purchase-order XML file from link-trak, POSTs it to the NHS Supply Chain PEPPOL uploadfile endpoint as multipart/form-data (environment from the NHSSC_P_/NHSSC_T_ prefix) and reports the outcome back to link-trak through its OIE callback.</description><revision>1</revision><sourceConnector version="4.6.0"><metaDataId>0</metaDataId><name>sourceConnector</name><properties class="org.openintegrationengine.connectors.linktrak.LinkTrakReceiverProperties" version="4.6.0"><pluginProperties/><listenerConnectorProperties version="4.6.0"><host>0.0.0.0</host><port>8085</port></listenerConnectorProperties><sourceConnectorProperties version="4.6.0"><responseVariable>Auto-generate (Destinations completed)</responseVariable><respondAfterProcessing>true</respondAfterProcessing><processBatch>false</processBatch><firstResponse>false</firstResponse><processingThreads>1</processingThreads><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize></sourceConnectorProperties><basePath>/nhssc/</basePath><integrationIdentifier>nhssc-send-xml</integrationIdentifier><authType>HMAC</authType><apiKey></apiKey><hmacSecret>${LINKTRAK_HMAC_SECRET}</hmacSecret><basicUsername></basicUsername><basicPassword></basicPassword><responseMode>CHANNEL_RESPONSE</responseMode><charset>UTF-8</charset><timeout>30000</timeout><maxRequestSize>31457280</maxRequestSize></properties><transformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><filter version="4.6.0"><elements></elements></filter><transportName>Link-trak Listener</transportName><mode>SOURCE</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></sourceConnector><destinationConnectors><connector version="4.6.0"><metaDataId>1</metaDataId><name>Upload to NHSSC</name><properties class="com.mirth.connect.connectors.js.JavaScriptDispatcherProperties" version="4.6.0"><pluginProperties/><destinationConnectorProperties version="4.6.0"><queueEnabled>false</queueEnabled><sendFirst>false</sendFirst><retryIntervalMillis>10000</retryIntervalMillis><regenerateTemplate>false</regenerateTemplate><retryCount>0</retryCount><rotate>false</rotate><includeFilterTransformer>true</includeFilterTransformer><threadCount>1</threadCount><threadAssignmentVariable></threadAssignmentVariable><validateResponse>false</validateResponse><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize><reattachAttachments>true</reattachAttachments></destinationConnectorProperties><script>/*
+ * NhsscUpload
+ *
+ * Plain ES5 so the same file runs as an OIE code template (Rhino) and under node --test.
+ * Nothing here touches Java; the channel templates in edge/channels do the I/O.
+ */
+var NhsscUpload = (function () {
+    var PROD_URL = 'https://peppol.supplychain.nhs.uk/edi2/inbound/uploadfile';
+    var TEST_URL = 'https://testpeppol.supplychain.nhs.uk/EDI/Inbound/UploadFile';
+
+    /** NHSSC_P_ selects production and NHSSC_T_ test; any other name is invalid. */
+    function classify(fileName) {
+        var name = String(fileName || '');
+        if (name.indexOf('NHSSC_P_') === 0) {
+            return { valid: true, environment: 'P' };
+        }
+        if (name.indexOf('NHSSC_T_') === 0) {
+            return { valid: true, environment: 'T' };
+        }
+        return { valid: false, environment: null };
+    }
+
+    /** Ordinal sort: order numbers rise within an org unit, so name order is send order. */
+    function sortNames(names) {
+        return names.slice().sort(function (a, b) {
+            return a &lt; b ? -1 : a &gt; b ? 1 : 0;
+        });
+    }
+
+    function endpointFor(environment, overrides) {
+        var o = overrides || {};
+        return environment === 'P' ? (o.production || PROD_URL) : (o.test || TEST_URL);
+    }
+
+    function newBoundary() {
+        var s = '';
+        for (var i = 0; i &lt; 24; i++) {
+            s += Math.floor(Math.random() * 16).toString(16);
+        }
+        return '----HRSBoundary' + s;
+    }
+
+    /**
+     * The bytes that go before and after the file in a multipart/form-data body. The file part is
+     * named "file" and carries the original file name, as NHSSC_Send_XML.exe sends it, which is why
+     * this is built here and the HTTP Sender's multipart mode (random part and file name) is not used.
+     * The file's own bytes go between preamble and epilogue untouched.
+     */
+    function multipart(fileName, boundary) {
+        var b = boundary || newBoundary();
+        var safe = String(fileName).replace(/["\r\n]/g, '%22');
+        return {
+            boundary: b,
+            contentType: 'multipart/form-data; boundary=' + b,
+            accept: 'application/octet-stream',
+            preamble: '--' + b + '\r\nContent-Disposition: form-data; name="file"; filename="' + safe
+                    + '"\r\nContent-Type: application/xml\r\n\r\n',
+            epilogue: '\r\n--' + b + '--\r\n'
+        };
+    }
+
+    /**
+     * What to do with a file given the HTTP status NHSSC answered with.
+     *   processed  accepted; the file is done
+     *   errored    NHSSC rejected this file (400 bad request, 409 conflict, 412 precondition failed);
+     *              resending the same file cannot succeed, so it is parked and reported
+     *   retry      NHSSC or the network could not take it now (408, 425, 429, 5xx, no answer); keep the file
+     *   hold       anything else (401, 403, other 4xx, 3xx): keep the file and raise it, a credential or
+     *              routing fault is not the file's fault
+     */
+    function routeStatus(status) {
+        var code = status === null || status === undefined ? 0 : Number(status);
+        if (code &gt;= 200 &amp;&amp; code &lt; 300) {
+            return { outcome: 'processed', reason: 'accepted (' + code + ')' };
+        }
+        if (code === 400) {
+            return { outcome: 'errored', reason: 'Bad Request (400)' };
+        }
+        if (code === 409) {
+            return { outcome: 'errored', reason: 'Conflict (409)' };
+        }
+        if (code === 412) {
+            return { outcome: 'errored', reason: 'Precondition Failed (412)' };
+        }
+        if (code === 0 || code === 408 || code === 425 || code === 429 || code &gt;= 500) {
+            return { outcome: 'retry', reason: code === 0 ? 'no response' : 'transient (' + code + ')' };
+        }
+        return { outcome: 'hold', reason: 'unexpected status ' + code };
+    }
+
+    /** The reply posted to link-trak's OIE callback for one file. */
+    function reply(fileName, environment, status, bodySnippet) {
+        var route = routeStatus(status);
+        return {
+            fileName: fileName,
+            environment: environment,
+            httpStatus: status === undefined ? null : status,
+            outcome: route.outcome,
+            reason: route.reason,
+            response: bodySnippet ? String(bodySnippet).substring(0, 500) : ''
+        };
+    }
+
+    return { PROD_URL: PROD_URL, TEST_URL: TEST_URL, classify: classify, sortNames: sortNames,
+             endpointFor: endpointFor, multipart: multipart, routeStatus: routeStatus, reply: reply };
+})();
+
+var name = String(sourceMap.get('linkTrakFileName') || '');
+var cls = NhsscUpload.classify(name);
+var status = 0, snippet = '', env = cls.environment;
+if (!cls.valid) {
+    status = 400;
+    snippet = 'File name does not start NHSSC_P_ or NHSSC_T_; not sent';
+} else {
+    var cfgv = function (k) { var v = configurationMap.get(k); return v ? String(v) : undefined; };
+    var url = NhsscUpload.endpointFor(env, { production: cfgv('NHSSC_PRODUCTION_URL'), test: cfgv('NHSSC_TEST_URL') });
+    var mp = NhsscUpload.multipart(name);
+    var out = new java.io.ByteArrayOutputStream();
+    out.write(new java.lang.String(mp.preamble).getBytes('UTF-8'));
+    out.write(new java.lang.String(String(connectorMessage.getRawData())).getBytes('UTF-8'));
+    out.write(new java.lang.String(mp.epilogue).getBytes('UTF-8'));
+    // Apache HttpClient (server-lib/commons) rather than java.net.http: Rhino cannot call the JDK client's
+    // builder classes (they sit in a package java.net.http does not export).
+    var HttpClients = org.apache.http.impl.client.HttpClients;
+    var config = org.apache.http.client.config.RequestConfig.custom().setConnectTimeout(30000).setSocketTimeout(60000).build();
+    var client = HttpClients.custom().setDefaultRequestConfig(config).build();
+    try {
+        var post = new org.apache.http.client.methods.HttpPost(url);
+        post.setHeader('Content-Type', mp.contentType);
+        post.setHeader('Accept', mp.accept);
+        post.setEntity(new org.apache.http.entity.ByteArrayEntity(out.toByteArray()));
+        var response = client.execute(post);
+        try {
+            status = Number(response.getStatusLine().getStatusCode());
+            var entity = response.getEntity();
+            snippet = entity === null ? '' : String(org.apache.http.util.EntityUtils.toString(entity, 'UTF-8'));
+        } finally {
+            response.close();
+        }
+    } catch (e) {
+        // No answer is a retryable outcome, reported to link-trak rather than thrown.
+        status = 0;
+        snippet = String(e);
+    } finally {
+        client.close();
+    }
+}
+channelMap.put('replyJson', JSON.stringify(NhsscUpload.reply(name, env, status, snippet)));
+return 'NHSSC ' + status;
+</script></properties><transformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><responseTransformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></responseTransformer><filter version="4.6.0"><elements></elements></filter><transportName>JavaScript Writer</transportName><mode>DESTINATION</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></connector><connector version="4.6.0"><metaDataId>2</metaDataId><name>Reply to link-trak</name><properties class="org.openintegrationengine.connectors.linktrak.LinkTrakDispatcherProperties" version="4.6.0"><pluginProperties/><destinationConnectorProperties version="4.6.0"><queueEnabled>false</queueEnabled><sendFirst>false</sendFirst><retryIntervalMillis>10000</retryIntervalMillis><regenerateTemplate>false</regenerateTemplate><retryCount>0</retryCount><rotate>false</rotate><includeFilterTransformer>true</includeFilterTransformer><threadCount>1</threadCount><threadAssignmentVariable></threadAssignmentVariable><validateResponse>false</validateResponse><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize><reattachAttachments>true</reattachAttachments></destinationConnectorProperties><serverUrl>${LINKTRAK_URL}</serverUrl><target>OIE_CALLBACK</target><integrationIdentifier>nhssc-send-xml</integrationIdentifier><integrationId></integrationId><integrationLabel></integrationLabel><apiToken></apiToken><authType>HMAC</authType><apiKey></apiKey><hmacSecret>${LINKTRAK_HMAC_SECRET}</hmacSecret><bearerToken></bearerToken><keyStorePath></keyStorePath><keyStorePassword></keyStorePassword><keyStoreType>PKCS12</keyStoreType><contentType>application/json</contentType><charset>UTF-8</charset><timeout>30000</timeout></properties><transformer version="4.6.0"><elements><com.mirth.connect.plugins.javascriptstep.JavaScriptStep version="4.6.0"><name>Body is the reply</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled><script>msg = channelMap.get('replyJson');</script></com.mirth.connect.plugins.javascriptstep.JavaScriptStep></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><responseTransformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></responseTransformer><filter version="4.6.0"><elements><com.mirth.connect.plugins.javascriptrule.JavaScriptRule version="4.6.0"><name>Only when a reply exists</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled><operator>NONE</operator><script>return channelMap.get('replyJson') != null;</script></com.mirth.connect.plugins.javascriptrule.JavaScriptRule></elements></filter><transportName>Link-trak Sender</transportName><mode>DESTINATION</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></connector></destinationConnectors><preprocessingScript>return message;</preprocessingScript><postprocessingScript>return;</postprocessingScript><deployScript>return;</deployScript><undeployScript>return;</undeployScript><properties version="4.6.0"><clearGlobalChannelMap>true</clearGlobalChannelMap><messageStorageMode>DEVELOPMENT</messageStorageMode><encryptData>false</encryptData><encryptAttachments>false</encryptAttachments><encryptCustomMetaData>false</encryptCustomMetaData><removeContentOnCompletion>false</removeContentOnCompletion><removeOnlyFilteredOnCompletion>false</removeOnlyFilteredOnCompletion><removeAttachmentsOnCompletion>false</removeAttachmentsOnCompletion><initialState>STOPPED</initialState><storeAttachments>true</storeAttachments><metaDataColumns/><attachmentProperties version="4.6.0"><type>None</type><properties/></attachmentProperties><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds></properties></channel>

@@ -37,3 +37,4 @@ infra/aws/shared-outputs.json
 
 # EC2 installer bundles (deploy/ec2/package.sh)
 dist/
+build/

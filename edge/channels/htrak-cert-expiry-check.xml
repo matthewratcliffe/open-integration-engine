@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel version="4.6.0"><id>6b1f6c0e-2f43-4a6c-9d57-1a9a2c3e4b05</id><nextMetaDataId>2</nextMetaDataId><name>htrak-cert-expiry-check</name><description>UNVALIDATED TEMPLATE (not pushed to a live engine; see docs/edge-additions.md). Daily check of the certificates named in CERT_EXPIRY_SOURCES. Raises an error listing any that expire within CERT_EXPIRY_WARN_DAYS (default 30), which the default Connector errors alert copies to the Alert inbox channel.</description><revision>1</revision><sourceConnector version="4.6.0"><metaDataId>0</metaDataId><name>sourceConnector</name><properties class="com.mirth.connect.connectors.js.JavaScriptReceiverProperties" version="4.6.0"><pluginProperties/><pollConnectorProperties version="4.6.0"><pollingType>INTERVAL</pollingType><pollOnStart>true</pollOnStart><pollingFrequency>86400000</pollingFrequency><pollingHour>0</pollingHour><pollingMinute>0</pollingMinute><cronJobs/><pollConnectorPropertiesAdvanced><weekly>true</weekly><inactiveDays><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean><boolean>false</boolean></inactiveDays><dayOfMonth>1</dayOfMonth><allDay>true</allDay><startingHour>8</startingHour><startingMinute>0</startingMinute><endingHour>17</endingHour><endingMinute>0</endingMinute></pollConnectorPropertiesAdvanced></pollConnectorProperties><sourceConnectorProperties version="4.6.0"><responseVariable>None</responseVariable><respondAfterProcessing>true</respondAfterProcessing><processBatch>false</processBatch><firstResponse>false</firstResponse><processingThreads>1</processingThreads><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize></sourceConnectorProperties><script>/*
+ * CertExpiry
+ *
+ * Plain ES5 so the same file runs as an OIE code template (Rhino) and under node --test.
+ * Nothing here touches Java; the channel templates in edge/channels do the I/O.
+ */
+var CertExpiry = (function () {
+    var DAY = 24 * 60 * 60 * 1000;
+
+    /** ok, warning (inside warnDays), critical (inside criticalDays) or expired. */
+    function status(notAfterMillis, nowMillis, warnDays, criticalDays) {
+        var days = Math.floor((notAfterMillis - nowMillis) / DAY);
+        var level = 'ok';
+        if (notAfterMillis &lt;= nowMillis) {
+            level = 'expired';
+        } else if (days &lt; (criticalDays === undefined ? 7 : criticalDays)) {
+            level = 'critical';
+        } else if (days &lt; (warnDays === undefined ? 30 : warnDays)) {
+            level = 'warning';
+        }
+        return { level: level, daysLeft: days };
+    }
+
+    function describe(entry) {
+        var when = entry.daysLeft &lt; 0 ? 'expired ' + (-entry.daysLeft) + ' day(s) ago'
+                : 'expires in ' + entry.daysLeft + ' day(s)';
+        return entry.alias + ' (' + entry.subject + ') ' + when + ' [' + entry.level + ']';
+    }
+
+    /**
+     * Raises one error listing every certificate that is not ok, or returns the lines to log. Throwing
+     * is the alert: the engine's default "Connector errors (all channels)" alert fires on a source
+     * connector error and copies it to the Alert inbox channel, which is the alert mechanism this stack
+     * already has.
+     */
+    function check(entries, nowMillis, warnDays, criticalDays) {
+        var problems = [];
+        var lines = [];
+        for (var i = 0; i &lt; entries.length; i++) {
+            var e = entries[i];
+            var s = status(e.notAfter, nowMillis, warnDays, criticalDays);
+            var full = { alias: e.alias, subject: e.subject, level: s.level, daysLeft: s.daysLeft };
+            lines.push(describe(full));
+            if (s.level !== 'ok') {
+                problems.push(describe(full));
+            }
+        }
+        return { lines: lines, problems: problems,
+                 message: problems.length ? 'Certificate expiry: ' + problems.join('; ') : '' };
+    }
+
+    return { status: status, check: check, describe: describe };
+})();
+
+// CERT_EXPIRY_SOURCES: semicolon separated  TYPE|path|password  where TYPE is PKCS12, JKS or PEM.
+var raw = configurationMap.get('CERT_EXPIRY_SOURCES');
+if (raw === null || raw === undefined || String(raw) === '') {
+    logger.warn('CERT_EXPIRY_SOURCES is not set; nothing to check');
+    return;
+}
+var entries = [];
+String(raw).split(';').forEach(function (spec) {
+    if (spec.trim() === '') { return; }
+    var p = spec.split('|');
+    var type = p[0].trim().toUpperCase(), path = p[1].trim(), password = (p[2] || '');
+    // The JDK's certificate classes are implementation classes in packages java.base does not export, so Rhino
+    // cannot call their methods directly (IllegalAccessException); go through the public interface reflectively.
+    var X509 = java.lang.Class.forName('java.security.cert.X509Certificate');
+    var mSubject = X509.getMethod('getSubjectX500Principal'), mNotAfter = X509.getMethod('getNotAfter');
+    var add = function (alias, cert) {
+        entries.push({ alias: alias, subject: String(mSubject.invoke(cert).getName()), notAfter: Number(mNotAfter.invoke(cert).getTime()) });
+    };
+    var stream = new java.io.FileInputStream(path);
+    try {
+        if (type === 'PEM') {
+            var certs = java.security.cert.CertificateFactory.getInstance('X.509').generateCertificates(stream).toArray();
+            for (var i = 0; i &lt; certs.length; i++) { add(path + '#' + i, certs[i]); }
+        } else {
+            var ks = java.security.KeyStore.getInstance(type);
+            ks.load(stream, new java.lang.String(password).toCharArray());
+            var aliases = ks.aliases();
+            while (aliases.hasMoreElements()) {
+                var a = String(aliases.nextElement());
+                var c = ks.getCertificate(a);
+                if (c !== null) { add(a, c); }
+            }
+        }
+    } finally { stream.close(); }
+});
+var warn = Number(configurationMap.get('CERT_EXPIRY_WARN_DAYS') || 30), crit = Number(configurationMap.get('CERT_EXPIRY_CRITICAL_DAYS') || 7);
+var result = CertExpiry.check(entries, new Date().getTime(), warn, crit);
+result.lines.forEach(function (l) { logger.info(l); });
+if (result.message !== '') {
+    // The error is the alert: the default "Connector errors (all channels)" alert fires on it.
+    throw new Error(result.message);
+}
+</script></properties><transformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><filter version="4.6.0"><elements></elements></filter><transportName>JavaScript Reader</transportName><mode>SOURCE</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></sourceConnector><destinationConnectors><connector version="4.6.0"><metaDataId>1</metaDataId><name>Discard</name><properties class="com.mirth.connect.connectors.js.JavaScriptDispatcherProperties" version="4.6.0"><pluginProperties/><destinationConnectorProperties version="4.6.0"><queueEnabled>false</queueEnabled><sendFirst>false</sendFirst><retryIntervalMillis>10000</retryIntervalMillis><regenerateTemplate>false</regenerateTemplate><retryCount>0</retryCount><rotate>false</rotate><includeFilterTransformer>true</includeFilterTransformer><threadCount>1</threadCount><threadAssignmentVariable></threadAssignmentVariable><validateResponse>false</validateResponse><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize><reattachAttachments>true</reattachAttachments></destinationConnectorProperties><script>return;</script></properties><transformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><responseTransformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></responseTransformer><filter version="4.6.0"><elements></elements></filter><transportName>JavaScript Writer</transportName><mode>DESTINATION</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></connector></destinationConnectors><preprocessingScript>return message;</preprocessingScript><postprocessingScript>return;</postprocessingScript><deployScript>return;</deployScript><undeployScript>return;</undeployScript><properties version="4.6.0"><clearGlobalChannelMap>true</clearGlobalChannelMap><messageStorageMode>DEVELOPMENT</messageStorageMode><encryptData>false</encryptData><encryptAttachments>false</encryptAttachments><encryptCustomMetaData>false</encryptCustomMetaData><removeContentOnCompletion>false</removeContentOnCompletion><removeOnlyFilteredOnCompletion>false</removeOnlyFilteredOnCompletion><removeAttachmentsOnCompletion>false</removeAttachmentsOnCompletion><initialState>STOPPED</initialState><storeAttachments>true</storeAttachments><metaDataColumns/><attachmentProperties version="4.6.0"><type>None</type><properties/></attachmentProperties><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds></properties></channel>

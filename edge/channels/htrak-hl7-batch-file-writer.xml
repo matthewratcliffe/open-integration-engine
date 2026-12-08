@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<channel version="4.6.0"><id>6b1f6c0e-2f43-4a6c-9d57-1a9a2c3e4b01</id><nextMetaDataId>2</nextMetaDataId><name>htrak-hl7-batch-file-writer</name><description>UNVALIDATED TEMPLATE (not pushed to a live engine; see docs/edge-additions.md). Receives the HL7 messages link-trak built, wraps them in FHS/BHS/BTS/FTS, and writes HTRAK_ORU_&lt;timestamp&gt;.HL7 to an SMB share (UNC) with a dedicated account. Replaces the legacy C++ extracts for the ORU batch feeds. Set HL7_BATCH_* and HL7_BATCH_SMB_* in the configuration map.</description><revision>1</revision><sourceConnector version="4.6.0"><metaDataId>0</metaDataId><name>sourceConnector</name><properties class="org.openintegrationengine.connectors.linktrak.LinkTrakReceiverProperties" version="4.6.0"><pluginProperties/><listenerConnectorProperties version="4.6.0"><host>0.0.0.0</host><port>8085</port></listenerConnectorProperties><sourceConnectorProperties version="4.6.0"><responseVariable>Auto-generate (Destinations completed)</responseVariable><respondAfterProcessing>true</respondAfterProcessing><processBatch>false</processBatch><firstResponse>false</firstResponse><processingThreads>1</processingThreads><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize></sourceConnectorProperties><basePath>/hl7-batch/</basePath><integrationIdentifier>hl7-oru-batch</integrationIdentifier><authType>HMAC</authType><apiKey></apiKey><hmacSecret>${LINKTRAK_HMAC_SECRET}</hmacSecret><basicUsername></basicUsername><basicPassword></basicPassword><responseMode>CHANNEL_RESPONSE</responseMode><charset>UTF-8</charset><timeout>30000</timeout><maxRequestSize>31457280</maxRequestSize></properties><transformer version="4.6.0"><elements><com.mirth.connect.plugins.javascriptstep.JavaScriptStep version="4.6.0"><name>Wrap in an HL7 batch</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled><script>/*
+ * Hl7Batch
+ *
+ * Plain ES5 so the same file runs as an OIE code template (Rhino) and under node --test.
+ * Nothing here touches Java; the channel templates in edge/channels do the I/O.
+ */
+var Hl7Batch = (function () {
+    var CR = '\r';
+
+    function pad(n, width) {
+        var s = String(n);
+        while (s.length &lt; width) {
+            s = '0' + s;
+        }
+        return s;
+    }
+
+    /** Local-time stamp. 'yyyyMMddHHmmss' (default) or 'yyMMddHHmm', the legacy extracts' 10-digit form. */
+    function timestamp(date, format) {
+        var d = date || new Date();
+        var yyyy = pad(d.getFullYear(), 4);
+        var rest = pad(d.getMonth() + 1, 2) + pad(d.getDate(), 2) + pad(d.getHours(), 2) + pad(d.getMinutes(), 2);
+        if (format === 'yyMMddHHmm') {
+            return yyyy.slice(2) + rest;
+        }
+        return yyyy + rest + pad(d.getSeconds(), 2);
+    }
+
+    /** One message, segments separated by CR, no trailing CR. Throws on anything that is not an HL7 message. */
+    function normaliseMessage(message) {
+        var text = String(message).replace(/\r\n|\n/g, CR).replace(/\r+$/, '');
+        if (text.indexOf('MSH|') !== 0) {
+            throw new Error('Not an HL7 message: it must start with MSH|');
+        }
+        return text;
+    }
+
+    function field(value) {
+        return value === undefined || value === null ? '' : String(value).replace(/[\r\n]/g, ' ');
+    }
+
+    /**
+     * Wraps messages in a file (FHS) and one batch (BHS) with the BTS and FTS trailers.
+     * Returns null when there are no messages: the legacy extracts delete an empty file
+     * rather than hand an empty batch to the receiver, and so does this.
+     *
+     * opts: sendingApplication, sendingFacility, receivingApplication, receivingFacility,
+     *       date, timestampFormat, fileName, fileComment, batchComment,
+     *       fileControlId, batchControlId.
+     */
+    function wrap(messages, opts) {
+        var o = opts || {};
+        if (!messages || messages.length === 0) {
+            return null;
+        }
+        var ts = timestamp(o.date, o.timestampFormat);
+        var head = [field(o.sendingApplication), field(o.sendingFacility),
+                    field(o.receivingApplication), field(o.receivingFacility), ts];
+        var fhs = ['FHS', '^~\\&amp;'].concat(head, ['', field(o.fileName), field(o.fileComment),
+                    field(o.fileControlId)]).join('|');
+        var bhs = ['BHS', '^~\\&amp;'].concat(head, ['', '', field(o.batchComment),
+                    field(o.batchControlId)]).join('|');
+        var lines = [fhs, bhs];
+        for (var i = 0; i &lt; messages.length; i++) {
+            lines.push(normaliseMessage(messages[i]));
+        }
+        lines.push('BTS|' + messages.length);
+        lines.push('FTS|1');
+        return lines.join(CR) + CR;
+    }
+
+    /** True for text that begins with a file or batch header. */
+    function isBatch(text) {
+        return /^(FHS|BHS)\|/.test(String(text).replace(/^\s+/, ''));
+    }
+
+    /**
+     * The inverse, used to check what is about to be written and by tests. The engine's own
+     * HL7 batch handling does this for a Reader; this returns the messages and the declared counts.
+     */
+    function unwrap(text) {
+        var segments = String(text).split(/\r\n|\r|\n/);
+        var messages = [];
+        var current = null;
+        var declared = null;
+        var files = null;
+        for (var i = 0; i &lt; segments.length; i++) {
+            var seg = segments[i];
+            if (seg === '') {
+                continue;
+            }
+            var id = seg.substring(0, 3);
+            if (id === 'FHS' || id === 'BHS') {
+                continue;
+            }
+            if (id === 'BTS') {
+                declared = parseInt(seg.split('|')[1], 10);
+                continue;
+            }
+            if (id === 'FTS') {
+                files = parseInt(seg.split('|')[1], 10);
+                continue;
+            }
+            if (id === 'MSH') {
+                current = [seg];
+                messages.push(current);
+            } else if (current) {
+                current.push(seg);
+            } else {
+                throw new Error('Segment ' + id + ' outside any message');
+            }
+        }
+        var out = [];
+        for (var m = 0; m &lt; messages.length; m++) {
+            out.push(messages[m].join(CR));
+        }
+        return { messages: out, declaredMessages: declared, declaredBatches: files,
+                 consistent: declared === out.length &amp;&amp; files === 1 };
+    }
+
+    /** HTRAK_ORU_&lt;timestamp&gt;.HL7 by default. A run inside the same minute collides on 'yyMMddHHmm'. */
+    function fileName(prefix, date, format, extension) {
+        return (prefix || 'HTRAK_ORU') + '_' + timestamp(date, format) + '.' + (extension || 'HL7');
+    }
+
+    return { timestamp: timestamp, wrap: wrap, unwrap: unwrap, isBatch: isBatch,
+             normaliseMessage: normaliseMessage, fileName: fileName };
+})();
+
+// Body: the individual HL7 messages link-trak built, concatenated, each starting MSH|.
+var text = String(connectorMessage.getRawData());
+var parts = text.split(/(?=^MSH\|)/m).filter(function (p) { return p.replace(/\s+/g, '') !== ''; });
+var now = new Date();
+var cfg = function (k, d) { var v = configurationMap.get(k); return v === null || v === undefined || v === '' ? d : String(v); };
+var batch = Hl7Batch.wrap(parts, {
+    sendingApplication: cfg('HL7_BATCH_SENDING_APP', 'HRS'), sendingFacility: cfg('HL7_BATCH_SENDING_FACILITY', ''),
+    receivingApplication: cfg('HL7_BATCH_RECEIVING_APP', ''), receivingFacility: cfg('HL7_BATCH_RECEIVING_FACILITY', ''),
+    date: now, timestampFormat: cfg('HL7_BATCH_TS_FORMAT', 'yyyyMMddHHmmss')
+});
+if (batch === null) {
+    // Nothing to send: write no file, as the legacy extracts do.
+    channelMap.put('skip', 'true');
+    return;
+}
+channelMap.put('batchFileName', Hl7Batch.fileName(cfg('HL7_BATCH_PREFIX', 'HTRAK_ORU'), now, cfg('HL7_BATCH_TS_FORMAT', 'yyyyMMddHHmmss'), 'HL7'));
+msg = batch;
+</script></com.mirth.connect.plugins.javascriptstep.JavaScriptStep></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><filter version="4.6.0"><elements></elements></filter><transportName>Link-trak Listener</transportName><mode>SOURCE</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></sourceConnector><destinationConnectors><connector version="4.6.0"><metaDataId>1</metaDataId><name>Write batch file</name><properties class="com.mirth.connect.connectors.file.FileDispatcherProperties" version="4.6.0"><pluginProperties/><destinationConnectorProperties version="4.6.0"><queueEnabled>true</queueEnabled><sendFirst>false</sendFirst><retryIntervalMillis>10000</retryIntervalMillis><regenerateTemplate>false</regenerateTemplate><retryCount>0</retryCount><rotate>false</rotate><includeFilterTransformer>false</includeFilterTransformer><threadCount>1</threadCount><threadAssignmentVariable></threadAssignmentVariable><validateResponse>false</validateResponse><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds><queueBufferSize>1000</queueBufferSize><reattachAttachments>true</reattachAttachments></destinationConnectorProperties><scheme>SMB</scheme><schemeProperties class="com.mirth.connect.connectors.file.SmbSchemeProperties" version="4.6.0"><smbMinVersion>SMB v2.0.2</smbMinVersion><smbMaxVersion>SMB v3.1.1</smbMaxVersion></schemeProperties><host>${HL7_BATCH_SMB_PATH}</host><outputPattern>${batchFileName}</outputPattern><anonymous>false</anonymous><username>${HL7_BATCH_SMB_USER}</username><password>${HL7_BATCH_SMB_PASSWORD}</password><timeout>10000</timeout><keepConnectionOpen>true</keepConnectionOpen><maxIdleTime>0</maxIdleTime><secure>true</secure><passive>true</passive><validateConnection>true</validateConnection><outputAppend>false</outputAppend><errorOnExists>false</errorOnExists><temporary>true</temporary><binary>false</binary><charsetEncoding>DEFAULT_ENCODING</charsetEncoding><template>${message.encodedData}</template></properties><transformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></transformer><responseTransformer version="4.6.0"><elements></elements><inboundDataType>RAW</inboundDataType><outboundDataType>RAW</outboundDataType><inboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></inboundProperties><outboundProperties class="com.mirth.connect.plugins.datatypes.raw.RawDataTypeProperties" version="4.6.0"><batchProperties class="com.mirth.connect.plugins.datatypes.raw.RawBatchProperties" version="4.6.0"><splitType>JavaScript</splitType><batchScript></batchScript></batchProperties></outboundProperties></responseTransformer><filter version="4.6.0"><elements><com.mirth.connect.plugins.javascriptrule.JavaScriptRule version="4.6.0"><name>Skip when empty</name><sequenceNumber>0</sequenceNumber><enabled>true</enabled><operator>NONE</operator><script>return channelMap.get('skip') !== 'true';</script></com.mirth.connect.plugins.javascriptrule.JavaScriptRule></elements></filter><transportName>File Writer</transportName><mode>DESTINATION</mode><enabled>true</enabled><waitForPrevious>true</waitForPrevious></connector></destinationConnectors><preprocessingScript>return message;</preprocessingScript><postprocessingScript>return;</postprocessingScript><deployScript>return;</deployScript><undeployScript>return;</undeployScript><properties version="4.6.0"><clearGlobalChannelMap>true</clearGlobalChannelMap><messageStorageMode>DEVELOPMENT</messageStorageMode><encryptData>false</encryptData><encryptAttachments>false</encryptAttachments><encryptCustomMetaData>false</encryptCustomMetaData><removeContentOnCompletion>false</removeContentOnCompletion><removeOnlyFilteredOnCompletion>false</removeOnlyFilteredOnCompletion><removeAttachmentsOnCompletion>false</removeAttachmentsOnCompletion><initialState>STOPPED</initialState><storeAttachments>true</storeAttachments><metaDataColumns/><attachmentProperties version="4.6.0"><type>None</type><properties/></attachmentProperties><resourceIds class="linked-hash-map"><entry><string>Default Resource</string><string>[Default Resource]</string></entry></resourceIds></properties></channel>
